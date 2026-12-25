@@ -66,8 +66,10 @@
 
   const successMessages = ['Bilirdim! 💌', 'Səni gözləyirəm 🥰', 'Mükəmməl seçim etdin 😌💕', 'Date təsdiqləndi! 🎉'];
 
-  // ntfy.sh - qeydiyyatsız push bildiriş; mövzu adı gizli saxlanılmalıdır (kim bilsə, ora mesaj poçtlaya bilər)
-  const NTFY_TOPIC = 'date-teklifi-1854fb9d24';
+  // ntfy.sh başqa saytlardakı səhifələrdən birbaşa göndərişi bloklayır (403), ona görə bildiriş
+  // öz ötürücümüzdən keçir (kodu: peony/notify-relay). Mövzu adı da yalnız orada saxlanılır
+  const NOTIFY_URL = 'https://abbasli-bildiris.vercel.app/api/notify';
+  const SITE_ID = 'sual-var';
 
   function getDeviceLabel() {
     const ua = navigator.userAgent;
@@ -97,19 +99,42 @@
     return `${pad(date.getDate())} ${months[date.getMonth()]} ${date.getFullYear()}, ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
+  const PENDING_KEY = `notify-pending-${SITE_ID}`;
+  const RETRY_DELAYS = [1000, 3000, 8000, 20000];
+
+  function setPending(message) {
+    try {
+      if (message) localStorage.setItem(PENDING_KEY, message);
+      else localStorage.removeItem(PENDING_KEY);
+    } catch (err) { /* gizli rejimdə localStorage bağlı ola bilər */ }
+  }
+
+  function getPending() {
+    try { return localStorage.getItem(PENDING_KEY); } catch (err) { return null; }
+  }
+
+  // Göndərilməsə təkrar cəhd edir; yenə alınmasa, mesaj saxlanılır və səhifə növbəti dəfə açılanda göndərilir.
+  // Content-Type qoyulmur ki, CORS preflight olmasın. keepalive: səhifə dərhal bağlansa da sorğu tamamlanır
+  function sendNotification(message, attempt = 0) {
+    fetch(NOTIFY_URL, { method: 'POST', body: message, keepalive: true })
+      .then((res) => {
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        setPending(null);
+      })
+      .catch((err) => {
+        console.error(`bildiriş göndərilmədi (cəhd ${attempt + 1}):`, err);
+        if (attempt < RETRY_DELAYS.length) {
+          setTimeout(() => sendNotification(message, attempt + 1), RETRY_DELAYS[attempt]);
+        }
+      });
+  }
+
   function notifyYes() {
-    // xüsusi header YOX - "Title"/"Tags" kimi header-lər CORS preflight tetikləyir,
-    // bu da file:// səhifədən gedən sorğunu səssizcə bloklaya bilirdi
     const device = getDeviceLabel();
     const time = formatLocalTime(new Date());
-    fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
-      method: 'POST',
-      body: `🎉 BƏLİ dedi! — 1-ci gün saat 17:30 üçün hazırlaş 💌\nCihaz: ${device}\nVaxt: ${time}`,
-    })
-      .then((res) => {
-        if (!res.ok) console.error('ntfy bildirişi göndərilmədi, status:', res.status);
-      })
-      .catch((err) => console.error('ntfy bildirişi göndərilmədi:', err));
+    const message = JSON.stringify({ site: SITE_ID, device, time });
+    setPending(message);
+    sendNotification(message);
   }
 
   function updateReaction() {
@@ -339,4 +364,8 @@
   }
 
   spawnFloaties(14);
+
+  // əvvəlki açılışda göndərilə bilməyən təsdiq qalıbsa, indi göndər
+  const pendingMessage = getPending();
+  if (pendingMessage) sendNotification(pendingMessage);
 })();
